@@ -1,6 +1,7 @@
 import html
 import logging
 import os
+import re
 import sys
 import threading
 from datetime import datetime
@@ -14,7 +15,7 @@ if hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.ext import (
     ApplicationBuilder,
@@ -217,13 +218,15 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"⏱️ <b>Arka Plan Kontrolü:</b> {interval_desc}\n"
         f"📢 <b>Düzenli Durum Bildirimi:</b> Her {settings.HEARTBEAT_INTERVAL_MINUTES} dakikada bir\n\n"
         f"📌 <b>Kullanabileceğiniz Komutlar:</b>\n"
-        f"• <b>/durum</b> - Takip durumunu ve son kontrolü gösterir.\n"
-        f"• <b>/liste</b> - Tüm domain kuyruğunu ve engellenenleri listeler.\n"
-        f"• <b>/kontrol</b> - Beklemeden şu an anlık BTK kontrolü yapar.\n"
-        f"• <b>/ekle &lt;site.com&gt;</b> - Sıranın sonuna yeni domain ekler.\n"
-        f"• <b>/gec</b> - Manuel olarak sıradaki domaine atlar.\n"
-        f"• <b>/id</b> - Bu sohbetin Chat ID'sini verir.\n"
-        f"• <b>/sorgu &lt;site.com&gt;</b> - Listeden bağımsız tek seferlik sorgu yapar."
+        f"• <b>/kontrol &lt;site.com&gt;</b> (veya <b>/sorgu &lt;site.com&gt;</b>) - İstediğin domaini anlık sorgular (listeyi bozmaz).\n"
+        f"• <b>/kontrol</b> - Aktif takipteki domaini hemen sorgular.\n"
+        f"• <b>/listedegistir &lt;site1.com&gt; [site2.com ...]</b> - Düzenli kontrol listesini tamamen yeniler.\n"
+        f"• <b>/gec</b> - Sıradaki domaine (+1) geçer.\n"
+        f"• <b>/gec &lt;site.com&gt;</b> / <b>/degistir &lt;site.com&gt;</b> - Aktif domaini değiştirir.\n"
+        f"• <b>/ekle &lt;site.com&gt;</b> - Mevcut listenin sonuna yedek domain ekler.\n"
+        f"• <b>/durum</b> - Aktif takip durumunu gösterir.\n"
+        f"• <b>/liste</b> - Tüm domain kuyruğunu listeler.\n"
+        f"• <b>/id</b> - Bu sohbetin Chat ID'sini verir."
     )
     await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 
@@ -284,22 +287,55 @@ async def liste_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def kontrol_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Aktif domaini beklemeden hemen sorgular."""
+    """
+    Anlık manuel kontrol:
+    - /kontrol <site.com> -> İstediğin domaini listeden bağımsız anında sorgular.
+    - /kontrol -> Aktif takipteki domaini beklemeden hemen sorgular.
+    """
+    if context.args:
+        clean_dom = BTKService.clean_domain(context.args[0])
+        if not BTKService.is_valid_domain(clean_dom):
+            await update.message.reply_text(
+                "❌ Geçersiz alan adı formatı.\n"
+                "<b>Örnek:</b> <code>/kontrol tombet521.com</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        wait_msg = await update.message.reply_text(
+            f"🔍 <b>{html.escape(clean_dom)}</b> için anlık TİB/BTK sorgusu yapılıyor...",
+            parse_mode=ParseMode.HTML,
+        )
+        result = await btk_service.query_domain(clean_dom)
+        response_text = format_result_message(result)
+        await wait_msg.edit_text(response_text, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+        return
+
     active_domain = domain_manager.get_active_domain()
     if not active_domain:
-        await update.message.reply_text("⚠️ Takipte aktif bir domain yok.")
+        await update.message.reply_text(
+            "⚠️ Takipte aktif bir domain yok.\n"
+            "Belirli bir siteyi sorgulamak için: <code>/kontrol siteadi.com</code>",
+            parse_mode=ParseMode.HTML,
+        )
         return
 
     wait_msg = await update.message.reply_text(
-        f"🔍 <b>{html.escape(active_domain)}</b> için hemen BTK sorgusu yapılıyor...",
+        f"🔍 <b>{html.escape(active_domain)}</b> için hemen TİB/BTK sorgusu yapılıyor...",
         parse_mode=ParseMode.HTML,
     )
 
     domain_manager.update_last_checked()
     result = await btk_service.query_domain(active_domain)
 
-    if result.has_decision:
+    if result.error:
+        last_check_status["ok"] = False
+        last_check_status["error"] = result.error
+        response_text = format_result_message(result)
+    elif result.has_decision:
         next_domain = domain_manager.mark_blocked_and_advance(result.raw_message)
+        last_check_status["ok"] = False
+        last_check_status["error"] = "Yeni domain için ilk kontrol bekleniyor"
         response_text = (
             f"🚨 <b>ERİŞİM ENGELİ KARARI TESPİT EDİLDİ!</b>\n\n"
             f"🚫 <b>Engellenen Site:</b> <code>{html.escape(active_domain)}</code>\n"
@@ -308,9 +344,81 @@ async def kontrol_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"🔄 <b>YENİ AKTİF DOMAİN:</b> <code>{html.escape(next_domain or 'Liste Bitti')}</code>"
         )
     else:
+        last_check_status["ok"] = True
+        last_check_status["error"] = None
         response_text = format_result_message(result)
 
     await wait_msg.edit_text(response_text, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+
+
+async def listedegistir_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """
+    Düzenli arka plan kontrol listesini tamamen değiştirir.
+    Kullanım:
+      /listedegistir tombet525.com
+      /listedegistir tombet525.com tombet526.com tombet527.com
+    (Satır satır veya virgülle ayırarak da yazılabilir)
+    """
+    raw_text = update.message.text or ""
+    # İlk kelime olan /komut kısmını ayır
+    parts = raw_text.split(None, 1)
+    body = parts[1].strip() if len(parts) > 1 else ""
+
+    if not body:
+        await update.message.reply_text(
+            "⚠️ Lütfen yeni takip listesini yazın.\n\n"
+            "<b>Tek başlangıç domaini:</b>\n"
+            "<code>/listedegistir tombet525.com</code>\n\n"
+            "<b>Veya sıralı liste (boşlukla ya da alt alta):</b>\n"
+            "<code>/listedegistir tombet525.com tombet526.com tombet527.com</code>\n\n"
+            "<i>Not: Tek domain yazsanız bile engellendiğinde otomatik +1 artırarak devam eder.</i>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    tokens = [t.strip() for t in re.split(r"[\s,;]+", body) if t.strip()]
+    valid_domains = []
+    invalid_tokens = []
+
+    for tok in tokens:
+        clean_dom = BTKService.clean_domain(tok)
+        if BTKService.is_valid_domain(clean_dom):
+            if clean_dom not in valid_domains:
+                valid_domains.append(clean_dom)
+        else:
+            invalid_tokens.append(tok)
+
+    if not valid_domains:
+        await update.message.reply_text(
+            "❌ Geçerli bir alan adı bulunamadı.\n"
+            "<b>Örnek:</b> <code>/listedegistir tombet525.com tombet526.com</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    active_dom = domain_manager.replace_list(valid_domains)
+    last_check_status["ok"] = False
+    last_check_status["error"] = "Yeni liste için ilk kontrol bekleniyor"
+
+    preview_list = "\n".join(
+        f"{'🟢' if i == 0 else '⏳'} <code>{html.escape(d)}</code>"
+        for i, d in enumerate(valid_domains[:10])
+    )
+    extra = f"\n<i>...ve {len(valid_domains) - 10} domain daha</i>" if len(valid_domains) > 10 else ""
+    warn = (
+        f"\n\n⚠️ <i>Geçersiz olduğu için atlananlar: {', '.join(html.escape(x) for x in invalid_tokens)}</i>"
+        if invalid_tokens
+        else ""
+    )
+
+    await update.message.reply_text(
+        f"✅ <b>DÜZENLİ KONTROL LİSTESİ GÜNCELLENDİ!</b>\n\n"
+        f"🟢 <b>Yeni Aktif Domain:</b> <code>{html.escape(active_dom)}</code>\n"
+        f"📋 <b>Toplam Liste ({len(valid_domains)} adet):</b>\n"
+        f"{preview_list}{extra}{warn}\n\n"
+        f"ℹ️ <i>Arka plan taraması hemen <code>{html.escape(active_dom)}</code> ile devam edecek.</i>",
+        parse_mode=ParseMode.HTML,
+    )
 
 
 async def ekle_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -345,18 +453,60 @@ async def ekle_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def gec_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Mevcut aktif domaini manuel olarak atlayıp sıradakine geçer."""
+    """
+    Manuel geçiş komutu:
+    - /gec -> Mevcut aktif domaini atlayıp sıradaki domaine geçer.
+    - /gec <site.com> -> Doğrudan belirtilen domaine geçiş yapar.
+    """
     current = domain_manager.get_active_domain()
-    next_dom = domain_manager.force_skip_to_next()
 
-    if next_dom:
+    if context.args:
+        clean_dom = BTKService.clean_domain(context.args[0])
+        if not BTKService.is_valid_domain(clean_dom):
+            await update.message.reply_text(
+                "❌ Geçersiz alan adı formatı.\n"
+                "<b>Örnek:</b> <code>/gec tombet525.com</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        new_dom = domain_manager.switch_to_domain(clean_dom)
+        last_check_status["ok"] = False
+        last_check_status["error"] = "Yeni domain için ilk kontrol bekleniyor"
+
+        prev_info = f"⏭️ Önceki: <code>{html.escape(current)}</code>\n" if current and current != new_dom else ""
         await update.message.reply_text(
-            f"⏭️ <code>{html.escape(current)}</code> atlandı.\n"
+            f"{prev_info}"
+            f"🔄 <b>Yeni Aktif Domain:</b> <code>{html.escape(new_dom)}</code>\n"
+            f"ℹ️ <i>Arka plan taraması artık bu domain üzerinden devam edecek. Hemen denetlemek için: /kontrol</i>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    next_dom = domain_manager.force_skip_to_next()
+    if next_dom:
+        last_check_status["ok"] = False
+        last_check_status["error"] = "Yeni domain için ilk kontrol bekleniyor"
+        await update.message.reply_text(
+            f"⏭️ <code>{html.escape(current or '-')}</code> atlandı.\n"
             f"👉 <b>Yeni Aktif Domain:</b> <code>{html.escape(next_dom)}</code>",
             parse_mode=ParseMode.HTML,
         )
     else:
         await update.message.reply_text("⚠️ Sıradaki domain kalmadı veya liste bitti.")
+
+
+async def degistir_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Belirtilen farklı bir domaine geçiş yapar (/gec <site.com> kısayolu)."""
+    if not context.args:
+        await update.message.reply_text(
+            "⚠️ Lütfen geçmek istediğiniz domaini yazın.\n"
+            "<b>Örnek:</b> <code>/degistir tombet525.com</code>\n"
+            "<i>(Sadece bir sonrakine geçmek için /gec yazabilirsiniz)</i>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    await gec_command(update, context)
 
 
 async def id_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -435,9 +585,27 @@ def start_health_server(port: int = None):
         logger.warning(f"Sağlık sunucusu başlatılamadı ({port}): {e}")
 
 
+async def post_init(application):
+    """Telegram komut menüsünü (/) otomatik kaydeder."""
+    commands = [
+        BotCommand("kontrol", "Anlık kontrol: /kontrol veya /kontrol site.com"),
+        BotCommand("listedegistir", "Düzenli takip listesini yenile: /listedegistir site1.com ..."),
+        BotCommand("durum", "Aktif takip edilen domaini ve son kontrolü gör"),
+        BotCommand("liste", "Tüm domain kuyruğunu listele"),
+        BotCommand("gec", "Sıradakine geç veya /gec site.com ile değiştir"),
+        BotCommand("ekle", "Mevcut listenin sonuna domain ekle"),
+        BotCommand("sorgu", "Listeden bağımsız tek seferlik sorgu"),
+        BotCommand("id", "Chat ID öğren"),
+    ]
+    try:
+        await application.bot.set_my_commands(commands)
+    except Exception as e:
+        logger.warning(f"Telegram komut menüsü güncellenemedi: {e}")
+
+
 def main():
     """Bot uygulamasını ve arka plan görevlerini başlatır."""
-    # Hugging Face Spaces port 7860 canlılık sunucusunu başlat
+    # Hugging Face Spaces / Render port canlılık sunucusunu başlat
     start_health_server()
 
     if not settings.TELEGRAM_BOT_TOKEN:
@@ -445,15 +613,18 @@ def main():
         print("\n[!] LÜTFEN .env DOSYASINA TELEGRAM_BOT_TOKEN DEĞERİNİ YAZIN!\n")
         sys.exit(1)
 
-    app = ApplicationBuilder().token(settings.TELEGRAM_BOT_TOKEN).build()
+    app = ApplicationBuilder().token(settings.TELEGRAM_BOT_TOKEN).post_init(post_init).build()
 
     # Komut Yöneticileri
     app.add_handler(CommandHandler("start", start_command))
     app.add_handler(CommandHandler("durum", durum_command))
     app.add_handler(CommandHandler("liste", liste_command))
     app.add_handler(CommandHandler("kontrol", kontrol_command))
+    app.add_handler(CommandHandler("listedegistir", listedegistir_command))
+    app.add_handler(CommandHandler("takip", listedegistir_command))
     app.add_handler(CommandHandler("ekle", ekle_command))
     app.add_handler(CommandHandler("gec", gec_command))
+    app.add_handler(CommandHandler("degistir", degistir_command))
     app.add_handler(CommandHandler("id", id_command))
     app.add_handler(CommandHandler("sorgu", sorgu_command))
 

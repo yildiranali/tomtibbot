@@ -30,7 +30,10 @@ Sorgulama için **TİB.ZONE** gerçek zamanlı Türk ISP / DNS analiz servisini 
 | **/durum** | Şu an hangi domainin aktif takipte olduğunu, sırasını ve son kontrol saatini gösterir. |
 | **/liste** | Tüm domain listesini (Aktif, Engellendi, Sırada Bekliyor) detaylı listeler. |
 | **/kontrol** | Zamanlayıcıyı beklemeden aktif domaini hemen sorgular. |
+| **/kontrol &lt;site.com&gt;** / **/sorgu &lt;site.com&gt;** | İstediğin domaini listeyi bozmadan anlık kontrol eder. |
+| **/listedegistir &lt;site1.com&gt; [site2.com ...]** | Düzenli takip listesini tamamen yeni domainlerle değiştirir. |
 | **/ekle &lt;site.com&gt;** | Sıranın en sonuna yeni bir yedek domain ekler. |
-| **/gec** | Mevcut aktif domaini manuel olarak atlayıp sıradakine geçirir. |
+| **/gec** | Mevcut aktif domaini manuel olarak atlayıp sıradakine (+1) geçirir. |
+| **/gec &lt;site.com&gt;** / **/degistir &lt;site.com&gt;** | İstediğin farklı bir domaine anında geçiş yapar. |
 | **/id** | Sohbetinizin Chat ID'sini verir. |
 | **/sorgu &lt;site.com&gt;** | Listeden bağımsız herhangi bir siteyi tek seferlik sorgular. |

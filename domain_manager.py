@@ -178,5 +178,81 @@ class DomainManager:
 
         return None
 
+    def switch_to_domain(self, target_domain: str) -> str:
+        """
+        Manuel olarak belirli bir domaine geçiş yapar.
+        - Listede varsa o domaine atlar ve aktif hale getirir.
+        - Listede yoksa önceki bekleyen kuyruğu atlar, yeni domaini ekleyip aktif yapar
+          (sonraki otomatik +1 geçişleri yeni domain üzerinden devam eder).
+        """
+        clean = target_domain.strip().lower()
+        existing_idx = next((i for i, d in enumerate(self.domains) if d.domain == clean), None)
+
+        if existing_idx is not None:
+            if existing_idx == self.active_index:
+                self.domains[existing_idx].status = "active"
+                self.save()
+                return clean
+
+            if 0 <= self.active_index < len(self.domains):
+                cur = self.domains[self.active_index]
+                if cur.status == "active":
+                    cur.status = "skipped" if existing_idx > self.active_index else "pending"
+
+            if existing_idx > self.active_index:
+                for i in range(self.active_index + 1, existing_idx):
+                    if self.domains[i].status == "pending":
+                        self.domains[i].status = "skipped"
+
+            self.active_index = existing_idx
+            target_item = self.domains[existing_idx]
+            target_item.status = "active"
+            target_item.blocked_at = None
+            target_item.decision_text = None
+            self.save()
+            logger.info(f"Manuel olarak mevcut listedeki domaine geçildi: {clean}")
+            return clean
+
+        # Listede olmayan farklı bir domain: mevcut aktifi ve bekleyen eski kuyruğu skipped yap
+        for d in self.domains:
+            if d.status in ("active", "pending"):
+                d.status = "skipped"
+
+        self.domains.append(DomainItem(domain=clean, status="active"))
+        self.active_index = len(self.domains) - 1
+        self.save()
+        logger.info(f"Manuel olarak yeni domaine geçildi: {clean}")
+        return clean
+
+    def replace_list(self, new_domains: List[str]) -> str:
+        """
+        Düzenli kontrol listesini tamamen yeni verilen domainlerle değiştirir.
+        İlk domaini 'active', diğerlerini 'pending' olarak ayarlar ve hem state.json hem domains.txt'yi günceller.
+        """
+        cleaned: List[str] = []
+        for d in new_domains:
+            c = d.strip().lower()
+            if c and c not in cleaned:
+                cleaned.append(c)
+
+        if not cleaned:
+            raise ValueError("En az bir geçerli domain verilmelidir.")
+
+        self.domains = [
+            DomainItem(domain=d, status="active" if i == 0 else "pending")
+            for i, d in enumerate(cleaned)
+        ]
+        self.active_index = 0
+        self.save()
+
+        try:
+            with open(self.domains_file, "w", encoding="utf-8") as f:
+                f.write("\n".join(cleaned) + "\n")
+        except Exception as e:
+            logger.warning(f"domains.txt güncellenemedi: {e}")
+
+        logger.info(f"Düzenli takip listesi yenilendi ({len(cleaned)} domain). Aktif: {cleaned[0]}")
+        return cleaned[0]
+
     def get_all_summary(self) -> List[Dict]:
         return [asdict(d) for d in self.domains]
