@@ -1,0 +1,83 @@
+{
+  "active_index": 0,
+  "domains": [
+    {
+      "domain": "tombet520.com",
+      "status": "active",
+      "decision_text": null,
+      "blocked_at": null,
+      "last_checked_at": null
+    },
+    {
+      "domain": "tombet521.com",
+      "status": "pending",
+      "decision_text": null,
+      "blocked_at": null,
+      "last_checked_at": null
+    },
+    {
+      "domain": "tombet522.com",
+      "status": "pending",
+      "decision_text": null,
+      "blocked_at": null,
+      "last_checked_at": null
+    },
+    {
+      "domain": "tombet523.com",
+      "status": "pending",
+      "decision_text": null,
+      "blocked_at": null,
+      "last_checked_at": null
+    },
+    {
+      "domain": "tombet524.com",
+      "status": "pending",
+      "decision_text": null,
+      "blocked_at": null,
+      "last_checked_at": null
+    },
+    {
+      "domain": "tombet525.com",
+      "status": "pending",
+      "decision_text": null,
+      "blocked_at": null,
+      "last_checked_at": null
+    },
+    {
+      "domain": "tombet526.com",
+      "status": "pending",
+      "decision_text": null,
+      "blocked_at": null,
+      "last_checked_at": null
+    },
+    {
+      "domain": "tombet527.com",
+      "status": "pending",
+      "decision_text": null,
+      "blocked_at": null,
+      "last_checked_at": null
+    },
+    {
+      "domain": "tombet528.com",
+      "status": "pending",
+      "decision_text": null,
+      "blocked_at": null,
+      "last_checked_at": null
+    },
+    {
+      "domain": "tombet529.com",
+      "status": "pending",
+      "decision_text": null,
+      "blocked_at": null,
+      "last_checked_at": null
+    },
+    {
+      "domain": "tombet530.com",
+      "status": "pending",
+      "decision_text": null,
+      "blocked_at": null,
+      "last_checked_at": null
+    }
+  ],
+  "updated_at": "2026-12-12T16:44:28.811022"
+}

@@ -1,0 +1,10 @@
+.venv
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.env
+tibkt_bot.zip
+debug_captcha.png
+test_btk.py
+.git
