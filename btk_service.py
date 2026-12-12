@@ -3,8 +3,10 @@ import logging
 import re
 import urllib.parse
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
+
+TR_TZ = timezone(timedelta(hours=3))
 
 import httpx
 from bs4 import BeautifulSoup
@@ -27,9 +29,7 @@ def get_ocr():
             _ocr_instance = ddddocr.DdddOcr(show_ad=False)
             logger.info("ddddocr motoru başarıyla yüklendi.")
         except Exception as e:
-            logger.warning(
-                f"ddddocr başlatılamadı ({e}). Fallback tesseract veya harici OCR aranıyor."
-            )
+            logger.debug(f"Opsiyonel ddddocr yüklü değil ({e}); TİB.ZONE modu kullanılıyor.")
             _ocr_instance = False
     return _ocr_instance
 
@@ -41,7 +41,7 @@ class BTKQueryResult:
     has_decision: bool
     decisions: List[str] = field(default_factory=list)
     raw_message: str = ""
-    query_time: datetime = field(default_factory=datetime.now)
+    query_time: datetime = field(default_factory=lambda: datetime.now(TR_TZ))
     attempts: int = 1
     error: Optional[str] = None
 
@@ -74,27 +74,37 @@ class BTKService:
         Örnek: 'https://www.eksisozluk.com/entry/123' -> 'eksisozluk.com'
         """
         raw = raw_input.strip().lower()
+        if not raw:
+            return ""
         if not raw.startswith(("http://", "https://")):
             raw = "http://" + raw
 
         try:
             parsed = urllib.parse.urlparse(raw)
             host = parsed.netloc or parsed.path
+            # Olası user:pass@ kısmını temizle
+            if "@" in host:
+                host = host.rsplit("@", 1)[-1]
             # Port varsa ayıkla
             host = host.split(":")[0]
             # 'www.' önekini kaldır
             if host.startswith("www."):
                 host = host[4:]
-            # Sondaki olası slash veya yolları temizle
-            host = host.strip("/")
+            # Sondaki olası slash ve noktaları temizle
+            host = host.strip("/.")
             return host
         except Exception:
-            return raw_input.strip().lower()
+            return raw_input.strip().lower().strip("/.")
 
     @staticmethod
     def is_valid_domain(domain: str) -> bool:
-        """Basit alan adı format doğrulaması."""
-        pattern = r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$"
+        """RFC uyumlu alan adı format doğrulaması (geçerli TLD dahil)."""
+        if not domain or len(domain) > 253 or "." not in domain:
+            return False
+        pattern = (
+            r"^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+"
+            r"(?:[a-zA-Z]{2,63}|xn--[a-zA-Z0-9-]{2,59})$"
+        )
         return bool(re.match(pattern, domain))
 
     def _solve_captcha(self, image_bytes: bytes) -> str:
@@ -173,8 +183,15 @@ class BTKService:
                         await asyncio.sleep(1.5)
                         continue
 
-                    data = resp.json()
-                    blocked = data.get("blocked")
+                    try:
+                        data = resp.json()
+                    except ValueError:
+                        last_err = "TİB.ZONE geçersiz JSON yanıtı döndürdü"
+                        logger.warning(f"[{domain}] {last_err}")
+                        await asyncio.sleep(1.5)
+                        continue
+
+                    blocked = data.get("blocked") if isinstance(data, dict) else None
 
                     if blocked is False:
                         return BTKQueryResult(
@@ -187,38 +204,57 @@ class BTKService:
                         )
 
                     if blocked is True:
-                        # Yanlış pozitif (false positive) riskini sıfırlamak için 2 sn sonra tek teyit sorgusu
+                        # Yanlış pozitif (false positive) riskini sıfırlamak için 2 sn sonra zorunlu teyit sorgusu
                         logger.info(f"[{domain}] TİB.ZONE engelli döndü, teyit ediliyor...")
                         await asyncio.sleep(2.0)
                         confirm_resp = await client.post(
                             settings.TIB_ZONE_API_URL,
                             json={"domain": domain},
                         )
-                        if confirm_resp.status_code == 200:
-                            confirm_blocked = confirm_resp.json().get("blocked")
-                            if confirm_blocked is False:
-                                logger.info(f"[{domain}] Teyit sorgusu TEMİZ döndü, geçici hata atlandı.")
-                                return BTKQueryResult(
-                                    domain=domain,
-                                    is_blocked=False,
-                                    has_decision=False,
-                                    decisions=[],
-                                    raw_message="TİB.ZONE (Türk ISP / DNS) kontrolünde erişim engeli tespit edilmedi.",
-                                    attempts=attempt + 1,
-                                )
+                        if confirm_resp.status_code != 200:
+                            last_err = f"TİB.ZONE teyit sorgusu başarısız (HTTP {confirm_resp.status_code})"
+                            logger.warning(f"[{domain}] {last_err}")
+                            await asyncio.sleep(1.5)
+                            continue
 
-                        decision_msg = (
-                            f"{domain} adresi TİB.ZONE (Türk ISP / DNS altyapısı) üzerinden "
-                            f"erişime engelli olarak tespit edildi."
-                        )
-                        return BTKQueryResult(
-                            domain=domain,
-                            is_blocked=True,
-                            has_decision=True,
-                            decisions=[decision_msg],
-                            raw_message=decision_msg,
-                            attempts=attempt + 1,
-                        )
+                        try:
+                            confirm_data = confirm_resp.json()
+                        except ValueError:
+                            last_err = "TİB.ZONE teyit yanıtı geçersiz JSON"
+                            logger.warning(f"[{domain}] {last_err}")
+                            await asyncio.sleep(1.5)
+                            continue
+
+                        confirm_blocked = confirm_data.get("blocked") if isinstance(confirm_data, dict) else None
+                        if confirm_blocked is False:
+                            logger.info(f"[{domain}] Teyit sorgusu TEMİZ döndü, geçici hata atlandı.")
+                            return BTKQueryResult(
+                                domain=domain,
+                                is_blocked=False,
+                                has_decision=False,
+                                decisions=[],
+                                raw_message="TİB.ZONE (Türk ISP / DNS) kontrolünde erişim engeli tespit edilmedi.",
+                                attempts=attempt + 1,
+                            )
+
+                        if confirm_blocked is True:
+                            decision_msg = (
+                                f"{domain} adresi TİB.ZONE (Türk ISP / DNS altyapısı) üzerinden "
+                                f"erişime engelli olarak tespit edildi."
+                            )
+                            return BTKQueryResult(
+                                domain=domain,
+                                is_blocked=True,
+                                has_decision=True,
+                                decisions=[decision_msg],
+                                raw_message=decision_msg,
+                                attempts=attempt + 1,
+                            )
+
+                        last_err = "TİB.ZONE teyit sorgusu belirsiz sonuç döndürdü (blocked=null)"
+                        logger.warning(f"[{domain}] {last_err}")
+                        await asyncio.sleep(1.5)
+                        continue
 
                     # blocked is None -> BELİRSİZ
                     last_err = "TİB.ZONE belirsiz sonuç döndürdü (blocked=null)"

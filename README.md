@@ -1,39 +1,37 @@
 # 🛡️ BTK / TİB.ZONE Sıralı Domain Takip & Otomatik Geçiş Botu
 
-Bu bot, belirlediğiniz sıralı bir alan adı listesini (**tombet520.com, tombet521.com...**) arka planda her 60 saniyede bir denetler.
-Sorgulama için **TİB.ZONE** gerçek zamanlı Türk ISP / DNS analiz servisini kullandığından **VPN veya yurtdışı bulut sunucularında (Render vb.) Türkiye proxy'si olmadan** çalışır.
+Bu bot, belirlediğiniz sıralı alan adı listesini (**tombet520.com, tombet521.com...**) arka planda her 60 saniyede bir TİB.ZONE gerçek zamanlı Türk ISP / DNS analiz servisiyle denetler ve engel tespit ettiğinde Telegram ile Slack üzerinden anında haber verip otomatik `+1` domaine geçer.
 
-### 🎯 Temel Çalışma Mantığı:
-1. Bot, listedeki aktif domaini arka planda her **60 saniyede bir** sessizce kontrol eder.
-2. Her **30 dakikada bir** Telegram'a "Sorunsuz / Temiz" durum raporu gönderir.
-3. Erişim engeli tespit edildiği anda (teyitli):
-   - Telegram'a **acil uyarı** gönderir.
-   - Adresi engellendi olarak işaretler ve otomatik olarak sıradaki domaine (**+1**) geçer.
+### 🎯 Temel Özellikler
+- **Proxy ve Captcha'sız Bulut Çalışması:** TİB.ZONE API kullandığından yurtdışı bulut sunucularında (Render vb.) doğrudan çalışır.
+- **Teyitli Engel Algılama:** Engel dönen adresler 2 saniye sonra ikinci kez doğrulanır; belirsiz/hata durumunda yanlış geçiş yapılmaz.
+- **Kalıcı Hafıza (`TIBSTATE`):** Aktif domain ve kuyruk, Telegram'da tek bir sabitlenmiş mesajda yedeklenir; sunucu yeniden başlasa bile kaldığı yerden devam eder.
+- **Telegram + Slack Çift Bildirim:** Acil geçiş alarmları ve 30 dakikalık periyodik raporlar hem Telegram sohbet/gruplarına hem de Slack kanalına iletilir.
+- **Yetkilendirme & UptimeRobot Uyumlu:** Yalnızca yetkili sohbet/kullanıcılar botu yönetebilir; HTTP sunucusu `GET` ve `HEAD` isteklerine 200 OK döner.
 
 ---
 
 ## 📁 Proje Dosyaları
 
-- `bot.py`: Telegram komutları, 60s periyodik kontrol, 30dk rapor ve port sağlık sunucusu (`PORT` / `7860`).
+- `bot.py`: Telegram komutları, kilitli periyodik tarama, kalıcı hafıza, yetkilendirme ve `GET`/`HEAD` sağlık sunucusu.
 - `btk_service.py`: TİB.ZONE API sorgu motoru (teyitli engel kontrolü) + opsiyonel BTK fallback.
-- `domain_manager.py`: Sıralı kuyruk ve otomatik `+1` domain artırma motoru.
-- `domains.txt`: Takip edilecek sıralı domain listesi.
-- `state.json`: Aktif takip edilen domainin kalıcı durumu.
-- `Dockerfile` & `requirements.txt`: Hafif bulut (Render Free Tier) uyumlu paketler.
+- `domain_manager.py`: Atomik `state.json` kaydı, sıralı kuyruk ve otomatik `+1` domain artırma motoru.
+- `slack_service.py`: Tek yönlü Slack Incoming Webhook bildirim servisi (tekrar denemeli).
+- `config.py`: Güvenli ortam değişkeni okuyucusu (`NOTIFICATION_CHAT_ID`, `SLACK_WEBHOOK_URL` vb.).
+- `domains.txt` & `state.json`: Başlangıç domain listesi ve yerel durum kaydı.
 
 ---
 
-## 💬 Bot Komutları
+## 💬 Telegram Komutları
 
 | Komut | Açıklama |
 | :--- | :--- |
-| **/durum** | Şu an hangi domainin aktif takipte olduğunu, sırasını ve son kontrol saatini gösterir. |
-| **/liste** | Tüm domain listesini (Aktif, Engellendi, Sırada Bekliyor) detaylı listeler. |
-| **/kontrol** | Zamanlayıcıyı beklemeden aktif domaini hemen sorgular. |
-| **/kontrol &lt;site.com&gt;** / **/sorgu &lt;site.com&gt;** | İstediğin domaini listeyi bozmadan anlık kontrol eder. |
-| **/listedegistir &lt;site1.com&gt; [site2.com ...]** | Düzenli takip listesini tamamen yeni domainlerle değiştirir. |
-| **/ekle &lt;site.com&gt;** | Sıranın en sonuna yeni bir yedek domain ekler. |
-| **/gec** | Mevcut aktif domaini manuel olarak atlayıp sıradakine (+1) geçirir. |
+| **/kontrol** | Aktif takipteki domaini hemen sorgular. |
+| **/kontrol &lt;site.com&gt;** / **/sorgu &lt;site.com&gt;** | İstediğin domaini listeyi bozmadan anlık sorgular. |
+| **/listedegistir &lt;site1.com&gt; [site2.com ...]** | Düzenli takip listesini tamamen yeni domainlerle değiştirir (kısayol: `/takip`). |
+| **/gec** | Mevcut aktif domaini atlayıp sıradakine (`+1`) geçer. |
 | **/gec &lt;site.com&gt;** / **/degistir &lt;site.com&gt;** | İstediğin farklı bir domaine anında geçiş yapar. |
-| **/id** | Sohbetinizin Chat ID'sini verir. |
-| **/sorgu &lt;site.com&gt;** | Listeden bağımsız herhangi bir siteyi tek seferlik sorgular. |
+| **/ekle &lt;site.com&gt;** | Mevcut listenin sonuna yedek domain ekler. |
+| **/durum** | Aktif takip edilen domaini, son kontrolü ve Slack durumunu gösterir. |
+| **/liste** | Domain kuyruğunu listeler. |
+| **/id** | Sohbetin veya Telegram grubunun Chat ID'sini verir. |
